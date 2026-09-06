@@ -1,3 +1,3 @@
-⁠pyTelegramBotAPI⁠
-⁠requests⁠
-⁠Flask⁠
+⁠pyTelegramBotAPI
+requests
+Flask
