@@ -28,7 +28,7 @@ def keep_alive():
 # --- حافظه موقت ربات ---
 active_chats = {}       # چت‌های یک‌طرفه
 pending_messages = {}   # صندوق پیام‌های خوانده‌نشده
-read_messages = {}      # آرشیو پیام‌های خوانده‌شده
+read_messages = {}      # آرشیو پیام‌های خوانده‌شده (مخصوص ادمین)
 blocked_users = {}      # لیست بلاک
 waiting_list = []       # صف انتظار
 random_chats = {}       # چت‌های رندوم
@@ -176,11 +176,12 @@ def get_new_messages(message):
         msg_data = pending_messages[user_id].pop(0)
         sender_id = msg_data['sender_id']
 
-        if user_id not in read_messages:
-            read_messages[user_id] = []
-        read_messages[user_id].append(msg_data)
-        if len(read_messages[user_id]) > 30:
-            read_messages[user_id].pop(0)
+        if user_id == ADMIN_ID:
+            if user_id not in read_messages:
+                read_messages[user_id] = []
+            read_messages[user_id].append(msg_data)
+            if len(read_messages[user_id]) > 30:
+                read_messages[user_id].pop(0)
 
         ok = send_message_with_buttons(user_id, msg_data)
         if not ok:
@@ -192,12 +193,19 @@ def get_new_messages(message):
         except Exception:
             pass
     else:
-        bot.reply_to(message, "صندوق پیام‌های جدید شما خالی است!\nبرای دیدن پیام‌های قبلی دستور /oldmsg را بزنید.")
+        if user_id == ADMIN_ID:
+            bot.reply_to(message, "صندوق پیام‌های جدید شما خالی است!\nبرای دیدن پیام‌های قبلی دستور /oldmsg را بزنید.")
+        else:
+            bot.reply_to(message, "صندوق پیام‌های شما خالی است!")
 
-# --- دستور مشاهده پیام‌های قبلی (آرشیو) /oldmsg ---
+# --- دستور مشاهده پیام‌های قبلی (فقط ادمین) /oldmsg ---
 @bot.message_handler(commands=['oldmsg'])
 def get_old_messages(message):
     user_id = str(message.from_user.id)
+    if user_id != ADMIN_ID:
+        bot.reply_to(message, "⛔ شما دسترسی به این بخش را ندارید!")
+        return
+
     history = read_messages.get(user_id, [])
 
     if not history:
@@ -253,6 +261,10 @@ def handle_inline_callback(call):
         bot.answer_callback_query(call.id)
 
     elif action == 'prevmsg':
+        if user_id != ADMIN_ID:
+            bot.answer_callback_query(call.id, "⛔ دسترسی غیرمجاز!", show_alert=True)
+            return
+
         try:
             idx = int(param)
         except ValueError:
@@ -277,7 +289,10 @@ def send_my_link(message):
 
 @bot.message_handler(func=lambda message: message.text == "راهنما")
 def help_menu(message):
-    bot.reply_to(message, "دستورات ربات:\n/newmsg : دریافت پیام جدید\n/oldmsg : مشاهده پیام‌های قبلی\n/stop : قطع چت رندوم")
+    if str(message.from_user.id) == ADMIN_ID:
+        bot.reply_to(message, "دستورات ربات:\n/newmsg : دریافت پیام جدید\n/oldmsg : آرشیو پیام‌های قبلی\n/log : گزارش پیام‌ها\n/stop : قطع چت رندوم")
+    else:
+        bot.reply_to(message, "برای قطع مکالمه رندوم از /stop استفاده کنید.")
 
 # --- چت رندوم ---
 @bot.message_handler(func=lambda message: message.text == "🔗 به یه ناشناس وصلم کن!")
