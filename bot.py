@@ -27,17 +27,28 @@ def keep_alive():
 
 # --- حافظه موقت ربات ---
 active_chats = {}       # چت‌های یک‌طرفه
-pending_messages = {}   # صندوق پیام
+pending_messages = {}   # صندوق پیام‌های خوانده‌نشده
+read_messages = {}      # آرشیو پیام‌های خوانده‌شده
 blocked_users = {}      # لیست بلاک
 waiting_list = []       # صف انتظار
 random_chats = {}       # چت‌های رندوم
 message_logs = []       # دوربین مداربسته‌ی ادمین (تاریخچه پیام‌ها)
 users_info = {}         # ذخیره مشخصات کاربران برای نمایش به ادمین
 
+MENU_BUTTONS = {
+    "🔗 به یه ناشناس وصلم کن!",
+    "💌 به مخاطب خاصم وصلم کن!",
+    "لینک ناشناس من 📬",
+    "👥 پیام ناشناس به گروه",
+    "افزایش امتیاز 🏆",
+    "راهنما",
+}
+
 # --- تابع ذخیره تاریخچه پیام‌ها ---
 def log_activity(sender, target, msg_type, text=""):
-    preview = text[:20] + "..." if text else f"[{msg_type}]"
-    log_text = f"👤 {sender} ➔ 👤 {target} | پیام: {preview}"
+    sender_name = users_info.get(sender, {}).get('name', 'ناشناس')
+    preview = text[:150] if text else f"[{msg_type}]"
+    log_text = f"👤 {sender_name} ({sender}) ➔ 👤 {target}\n💬 {preview}\n"
     message_logs.append(log_text)
     if len(message_logs) > 100:
         message_logs.pop(0)
@@ -51,6 +62,51 @@ def main_menu():
     markup.add(KeyboardButton("افزایش امتیاز 🏆"), KeyboardButton("راهنما"))
     return markup
 
+# --- تابع ارسال پیام همراه با دکمه‌ها ---
+def send_message_with_buttons(user_id, msg_data, extra_row=None):
+    sender_id = msg_data['sender_id']
+    markup = InlineKeyboardMarkup(row_width=2)
+    reply_btn = InlineKeyboardButton("پاسخ ✍️", callback_data=f"reply_{sender_id}")
+    block_btn = InlineKeyboardButton("بلاک ⛔", callback_data=f"block_{sender_id}")
+    markup.add(reply_btn, block_btn)
+
+    if user_id == ADMIN_ID:
+        info_btn = InlineKeyboardButton("مشخصات فرستنده 🕵️‍♂️", callback_data=f"info_{sender_id}")
+        sender_info = users_info.get(sender_id, {})
+        username = sender_info.get('username') or msg_data.get('sender_username', 'ندارد')
+        chat_url = f"https://t.me/{username}" if username and username != 'ندارد' else f"tg://user?id={sender_id}"
+        chat_btn = InlineKeyboardButton("باز کردن چت 💬", url=chat_url)
+        markup.add(info_btn, chat_btn)
+
+    if extra_row:
+        markup.add(*extra_row)
+
+    try:
+        bot.copy_message(
+            chat_id=user_id,
+            from_chat_id=sender_id,
+            message_id=msg_data['orig_msg_id'],
+            reply_markup=markup
+        )
+        return True
+    except Exception:
+        fallback_markup = InlineKeyboardMarkup(row_width=2)
+        fallback_markup.add(reply_btn, block_btn)
+        if user_id == ADMIN_ID:
+            fallback_markup.add(InlineKeyboardButton("مشخصات فرستنده 🕵️‍♂️", callback_data=f"info_{sender_id}"))
+        if extra_row:
+            fallback_markup.add(*extra_row)
+        try:
+            bot.copy_message(
+                chat_id=user_id,
+                from_chat_id=sender_id,
+                message_id=msg_data['orig_msg_id'],
+                reply_markup=fallback_markup
+            )
+            return True
+        except Exception:
+            return False
+
 # --- دستور ادمین برای دیدن تاریخچه پیام‌ها ---
 @bot.message_handler(commands=['log', 'logs'])
 def show_logs(message):
@@ -63,7 +119,7 @@ def show_logs(message):
         return
         
     log_text = "📜 **گزارش آخرین پیام‌های ارسال شده در ربات:**\n\n"
-    log_text += "\n".join(message_logs[-40:]) 
+    log_text += "\n".join(message_logs[-25:]) 
     bot.send_message(message.chat.id, log_text)
 
 # --- دستور خروج از چت رندوم /stop ---
@@ -117,54 +173,63 @@ def get_new_messages(message):
     user_id = str(message.from_user.id)
     
     if user_id in pending_messages and len(pending_messages[user_id]) > 0:
-        msg_data = pending_messages[user_id].pop(0) 
+        msg_data = pending_messages[user_id].pop(0)
         sender_id = msg_data['sender_id']
-        
-        markup = InlineKeyboardMarkup(row_width=2)
-        reply_btn = InlineKeyboardButton("پاسخ ✍️", callback_data=f"reply_{sender_id}")
-        block_btn = InlineKeyboardButton("بلاک ⛔", callback_data=f"block_{sender_id}")
-        markup.add(reply_btn, block_btn)
-        
-        # اضافه کردن دو دکمه اختصاصی فقط برای ادمین
-        if user_id == ADMIN_ID:
-            info_btn = InlineKeyboardButton("مشخصات فرستنده 🕵️‍♂️", callback_data=f"info_{sender_id}")
-            chat_btn = InlineKeyboardButton("باز کردن چت 💬", url=f"tg://user?id={sender_id}")
-            markup.add(info_btn, chat_btn)
-        
-        try:
-            bot.copy_message(
-                chat_id=user_id,
-                from_chat_id=sender_id,
-                message_id=msg_data['orig_msg_id'],
-                reply_markup=markup
-            )
-            bot.send_message(sender_id, "این پیامت ☝️ رو دید!", reply_to_message_id=msg_data['orig_msg_id'])
-            
-        except Exception:
+
+        if user_id not in read_messages:
+            read_messages[user_id] = []
+        read_messages[user_id].append(msg_data)
+        if len(read_messages[user_id]) > 30:
+            read_messages[user_id].pop(0)
+
+        ok = send_message_with_buttons(user_id, msg_data)
+        if not ok:
             bot.reply_to(message, "❌ این پیام به دلیل نامعلومی قابل نمایش نیست.")
+            return
+
+        try:
+            bot.send_message(sender_id, "این پیامت ☝️ رو دید!", reply_to_message_id=msg_data['orig_msg_id'])
+        except Exception:
+            pass
     else:
-        bot.reply_to(message, "صندوق پیام‌های شما خالی است!")
+        bot.reply_to(message, "صندوق پیام‌های جدید شما خالی است!\nبرای دیدن پیام‌های قبلی دستور /oldmsg را بزنید.")
+
+# --- دستور مشاهده پیام‌های قبلی (آرشیو) /oldmsg ---
+@bot.message_handler(commands=['oldmsg'])
+def get_old_messages(message):
+    user_id = str(message.from_user.id)
+    history = read_messages.get(user_id, [])
+
+    if not history:
+        bot.reply_to(message, "📭 هنوز هیچ پیام خوانده‌شده‌ای در آرشیو ندارید.")
+        return
+
+    idx = len(history) - 1
+    extra = [InlineKeyboardButton("پیام قبلی‌تر ⏮", callback_data=f"prevmsg_{idx - 1}")] if idx > 0 else None
+    ok = send_message_with_buttons(user_id, history[idx], extra_row=extra)
+    if not ok:
+        bot.reply_to(message, "❌ امکان بازیابی این پیام وجود ندارد.")
 
 # --- هندل کردن دکمه‌های شیشه‌ای ---
-@bot.callback_query_handler(func=lambda call: call.data.startswith(('reply_', 'block_', 'info_')))
+@bot.callback_query_handler(func=lambda call: call.data.startswith(('reply_', 'block_', 'info_', 'prevmsg_')))
 def handle_inline_callback(call):
     user_id = str(call.from_user.id)
-    action, target_id = call.data.split('_', 1)
+    action, param = call.data.split('_', 1)
     
     if action == 'reply':
         if user_id in random_chats or user_id in waiting_list:
             bot.answer_callback_query(call.id, "اول با /stop از چت فعلی خارج شو!", show_alert=True)
             return
             
-        active_chats[user_id] = target_id
+        active_chats[user_id] = param
         bot.send_message(user_id, "☝️ در حال پاسخ دادن هستی... پیام یا فایلت رو بفرست :)", reply_to_message_id=call.message.message_id)
         bot.answer_callback_query(call.id)
         
     elif action == 'block':
         if user_id not in blocked_users:
             blocked_users[user_id] = []
-        if target_id not in blocked_users[user_id]:
-            blocked_users[user_id].append(target_id)
+        if param not in blocked_users[user_id]:
+            blocked_users[user_id].append(param)
             
         bot.answer_callback_query(call.id, "کاربر بلاک شد ⛔", show_alert=True)
         bot.edit_message_reply_markup(chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=None)
@@ -174,7 +239,7 @@ def handle_inline_callback(call):
             bot.answer_callback_query(call.id, "⛔ دسترسی غیرمجاز!", show_alert=True)
             return
             
-        info = users_info.get(target_id, {'name': 'نامشخص', 'username': 'ندارد'})
+        info = users_info.get(param, {'name': 'نامشخص', 'username': 'ندارد'})
         safe_name = html.escape(info['name'])
         username_text = f"@{html.escape(info['username'])}" if info['username'] != 'ندارد' else "ندارد"
         
@@ -182,10 +247,28 @@ def handle_inline_callback(call):
             f"🕵️‍♂️ <b>مشخصات فرستنده:</b>\n"
             f"👤 نام: {safe_name}\n"
             f"🔗 یوزرنیم: {username_text}\n"
-            f"🆔 آیدی عددی: <code>{target_id}</code>"
+            f"🆔 آیدی عددی: <code>{param}</code>"
         )
         bot.send_message(user_id, info_text, parse_mode="HTML", reply_to_message_id=call.message.message_id)
         bot.answer_callback_query(call.id)
+
+    elif action == 'prevmsg':
+        try:
+            idx = int(param)
+        except ValueError:
+            bot.answer_callback_query(call.id, "خطا در بازیابی پیام.")
+            return
+
+        history = read_messages.get(user_id, [])
+        if 0 <= idx < len(history):
+            extra = [InlineKeyboardButton("پیام قبلی‌تر ⏮", callback_data=f"prevmsg_{idx - 1}")] if idx > 0 else None
+            ok = send_message_with_buttons(user_id, history[idx], extra_row=extra)
+            if ok:
+                bot.answer_callback_query(call.id)
+            else:
+                bot.answer_callback_query(call.id, "❌ این پیام قابل نمایش نیست.", show_alert=True)
+        else:
+            bot.answer_callback_query(call.id, "پیام قدیمی‌تری در آرشیو نیست.", show_alert=True)
 
 # --- منوها ---
 @bot.message_handler(func=lambda message: message.text == "لینک ناشناس من 📬")
@@ -194,7 +277,7 @@ def send_my_link(message):
 
 @bot.message_handler(func=lambda message: message.text == "راهنما")
 def help_menu(message):
-    bot.reply_to(message, "برای قطع مکالمه رندوم از /stop استفاده کنید. (ادمین: /log)")
+    bot.reply_to(message, "دستورات ربات:\n/newmsg : دریافت پیام جدید\n/oldmsg : مشاهده پیام‌های قبلی\n/stop : قطع چت رندوم")
 
 # --- چت رندوم ---
 @bot.message_handler(func=lambda message: message.text == "🔗 به یه ناشناس وصلم کن!")
@@ -225,11 +308,17 @@ def special_contact(message):
 
 def process_target_id(message):
     user_id = str(message.from_user.id)
-    target_id = message.text
+    raw_text = (message.text or "").strip()
 
-    if not target_id or not target_id.isdigit():
-        bot.reply_to(message, "❌ آیدی نامعتبره! (فقط عدد)")
+    if raw_text.startswith('/') or raw_text in MENU_BUTTONS:
+        bot.process_new_messages([message])
         return
+
+    if not raw_text or not raw_text.isdigit():
+        bot.reply_to(message, "❌ آیدی نامعتبره! (فقط عدد)\nاگر منصرف شدی، یکی از دکمه‌های منو یا /start رو بزن.")
+        return
+
+    target_id = str(int(raw_text))
     if target_id == user_id:
         bot.reply_to(message, "❌ نمی‌تونی به خودت پیام بدی!")
         return
@@ -283,6 +372,8 @@ def handle_all_messages(message):
             
         pending_messages[target_id].append({
             'sender_id': sender_id,
+            'sender_name': message.from_user.first_name or "بدون نام",
+            'sender_username': message.from_user.username or "ندارد",
             'orig_msg_id': message.message_id
         })
         
