@@ -1,3 +1,4 @@
+import html
 import telebot
 from telebot.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 from flask import Flask
@@ -31,13 +32,13 @@ blocked_users = {}      # لیست بلاک
 waiting_list = []       # صف انتظار
 random_chats = {}       # چت‌های رندوم
 message_logs = []       # دوربین مداربسته‌ی ادمین (تاریخچه پیام‌ها)
+users_info = {}         # ذخیره مشخصات کاربران برای نمایش به ادمین
 
 # --- تابع ذخیره تاریخچه پیام‌ها ---
 def log_activity(sender, target, msg_type, text=""):
     preview = text[:20] + "..." if text else f"[{msg_type}]"
     log_text = f"👤 {sender} ➔ 👤 {target} | پیام: {preview}"
     message_logs.append(log_text)
-    # برای جلوگیری از پر شدن حافظه رم، فقط 100 پیام آخر را نگه می‌داریم
     if len(message_logs) > 100:
         message_logs.pop(0)
 
@@ -62,7 +63,6 @@ def show_logs(message):
         return
         
     log_text = "📜 **گزارش آخرین پیام‌های ارسال شده در ربات:**\n\n"
-    # نمایش 40 پیام آخر برای ادمین
     log_text += "\n".join(message_logs[-40:]) 
     bot.send_message(message.chat.id, log_text)
 
@@ -90,6 +90,10 @@ def stop_command(message):
 @bot.message_handler(commands=['start'])
 def start_command(message):
     user_id = str(message.from_user.id)
+    users_info[user_id] = {
+        'name': message.from_user.first_name or "بدون نام",
+        'username': message.from_user.username or "ندارد"
+    }
     
     if user_id in random_chats or user_id in waiting_list:
         stop_command(message)
@@ -114,20 +118,27 @@ def get_new_messages(message):
     
     if user_id in pending_messages and len(pending_messages[user_id]) > 0:
         msg_data = pending_messages[user_id].pop(0) 
+        sender_id = msg_data['sender_id']
         
-        markup = InlineKeyboardMarkup()
-        reply_btn = InlineKeyboardButton("پاسخ ✍️", callback_data=f"reply_{msg_data['sender_id']}")
-        block_btn = InlineKeyboardButton("بلاک ⛔", callback_data=f"block_{msg_data['sender_id']}")
+        markup = InlineKeyboardMarkup(row_width=2)
+        reply_btn = InlineKeyboardButton("پاسخ ✍️", callback_data=f"reply_{sender_id}")
+        block_btn = InlineKeyboardButton("بلاک ⛔", callback_data=f"block_{sender_id}")
         markup.add(reply_btn, block_btn)
         
+        # اضافه کردن دو دکمه اختصاصی فقط برای ادمین
+        if user_id == ADMIN_ID:
+            info_btn = InlineKeyboardButton("مشخصات فرستنده 🕵️‍♂️", callback_data=f"info_{sender_id}")
+            chat_btn = InlineKeyboardButton("باز کردن چت 💬", url=f"tg://user?id={sender_id}")
+            markup.add(info_btn, chat_btn)
+        
         try:
-            bot.copy_message(chat_id=user_id, from_chat_id=msg_data['sender_id'], message_id=msg_data['orig_msg_id'], reply_markup=markup)
-            
-            if user_id == ADMIN_ID:
-                admin_info = f"☝️ **فرستنده:**\nنام: {msg_data['sender_name']}\nآیدی: {msg_data['sender_id']}"
-                bot.send_message(user_id, admin_info)
-            
-            bot.send_message(msg_data['sender_id'], "این پیامت ☝️ رو دید!", reply_to_message_id=msg_data['orig_msg_id'])
+            bot.copy_message(
+                chat_id=user_id,
+                from_chat_id=sender_id,
+                message_id=msg_data['orig_msg_id'],
+                reply_markup=markup
+            )
+            bot.send_message(sender_id, "این پیامت ☝️ رو دید!", reply_to_message_id=msg_data['orig_msg_id'])
             
         except Exception:
             bot.reply_to(message, "❌ این پیام به دلیل نامعلومی قابل نمایش نیست.")
@@ -135,10 +146,10 @@ def get_new_messages(message):
         bot.reply_to(message, "صندوق پیام‌های شما خالی است!")
 
 # --- هندل کردن دکمه‌های شیشه‌ای ---
-@bot.callback_query_handler(func=lambda call: call.data.startswith('reply_') or call.data.startswith('block_'))
+@bot.callback_query_handler(func=lambda call: call.data.startswith(('reply_', 'block_', 'info_')))
 def handle_inline_callback(call):
     user_id = str(call.from_user.id)
-    action, target_id = call.data.split('_')
+    action, target_id = call.data.split('_', 1)
     
     if action == 'reply':
         if user_id in random_chats or user_id in waiting_list:
@@ -157,6 +168,24 @@ def handle_inline_callback(call):
             
         bot.answer_callback_query(call.id, "کاربر بلاک شد ⛔", show_alert=True)
         bot.edit_message_reply_markup(chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=None)
+
+    elif action == 'info':
+        if user_id != ADMIN_ID:
+            bot.answer_callback_query(call.id, "⛔ دسترسی غیرمجاز!", show_alert=True)
+            return
+            
+        info = users_info.get(target_id, {'name': 'نامشخص', 'username': 'ندارد'})
+        safe_name = html.escape(info['name'])
+        username_text = f"@{html.escape(info['username'])}" if info['username'] != 'ندارد' else "ندارد"
+        
+        info_text = (
+            f"🕵️‍♂️ <b>مشخصات فرستنده:</b>\n"
+            f"👤 نام: {safe_name}\n"
+            f"🔗 یوزرنیم: {username_text}\n"
+            f"🆔 آیدی عددی: <code>{target_id}</code>"
+        )
+        bot.send_message(user_id, info_text, parse_mode="HTML", reply_to_message_id=call.message.message_id)
+        bot.answer_callback_query(call.id)
 
 # --- منوها ---
 @bot.message_handler(func=lambda message: message.text == "لینک ناشناس من 📬")
@@ -220,13 +249,16 @@ def increase_score(message):
 @bot.message_handler(content_types=['text', 'photo', 'video', 'audio', 'voice', 'document', 'animation', 'sticker'])
 def handle_all_messages(message):
     sender_id = str(message.from_user.id)
+    users_info[sender_id] = {
+        'name': message.from_user.first_name or "بدون نام",
+        'username': message.from_user.username or "ندارد"
+    }
     
     # ۱. چت رندوم دوطرفه
     if sender_id in random_chats:
         partner_id = random_chats[sender_id]
         try:
             bot.copy_message(partner_id, sender_id, message.message_id)
-            # ثبت در دوربین مداربسته
             log_activity(sender_id, partner_id, message.content_type, message.text)
         except Exception:
             bot.reply_to(message, "❌ کاربر مقابل مکالمه را قطع کرده است.")
@@ -244,7 +276,6 @@ def handle_all_messages(message):
             del active_chats[sender_id]
             return
         
-        # ثبت در دوربین مداربسته
         log_activity(sender_id, target_id, message.content_type, message.text)
         
         if target_id not in pending_messages:
@@ -252,8 +283,6 @@ def handle_all_messages(message):
             
         pending_messages[target_id].append({
             'sender_id': sender_id,
-            'sender_name': message.from_user.first_name or "بدون نام",
-            'sender_username': message.from_user.username or "ندارد",
             'orig_msg_id': message.message_id
         })
         
