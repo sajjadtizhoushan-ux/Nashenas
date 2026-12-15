@@ -1,6 +1,7 @@
 import os
 import json
 import html
+import time
 import telebot
 from telebot.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 from flask import Flask
@@ -114,10 +115,9 @@ def send_admin_sender_info(admin_id, msg_data, reply_to_id=None):
             reply_to_message_id=reply_to_id
         )
     except Exception:
-        # اگر حریم خصوصی کاربر دکمه tg://user را مسدود کرده باشد، بدون دکمه ارسال می‌شود
         fallback_text = (
             f"{info_text}\n\n"
-            f"⚠️ <i>حریم خصوصی این کاربر دکمه ورود مستقیم را بسته است؛ می‌توانید آیدی عددی بالا را کپی کنید.</i>"
+            f"⚠️ <i>حریم خصوصی این کاربر دکمه ورود مستقیم را بسته است؛ آیدی عددی بالا را کپی کنید.</i>"
         )
         try:
             bot.send_message(
@@ -277,7 +277,7 @@ def handle_inline_callback(call):
             return
             
         active_chats[user_id] = param
-        bot.send_message(user_id, "☝️ در حال پاسخ دادن هستی... پیام یا فایلت رو بفرست :)", reply_to_message_id=call.message.message_id)
+        bot.send_message(user_id, "✍️ پیام یا فایل بعدی خود را بفرستید:", reply_to_message_id=call.message.message_id)
         bot.answer_callback_query(call.id)
         
     elif action == 'block':
@@ -421,21 +421,33 @@ def handle_all_messages(message):
             'orig_msg_id': message.message_id
         })
         
+        again_markup = InlineKeyboardMarkup()
+        again_markup.add(InlineKeyboardButton("ارسال پیام بعدی 🔁", callback_data=f"reply_{target_id}"))
+
         try:
             bot.send_message(target_id, "📬 شما یک پیام ناشناس جدید دارید !\n\nجهت دریافت کلیک کنید 👈 /newmsg")
-            bot.reply_to(message, "ارسال شد 😊")
+            bot.reply_to(message, "ارسال شد 😊", reply_markup=again_markup)
         except Exception:
             bot.reply_to(message, "❌ کاربر ربات رو بلاک کرده است.")
             
         del active_chats[sender_id]
         
     else:
-        if message.content_type == 'text':
-            bot.reply_to(message, "لطفاً از منو انتخاب کنید.")
-        else:
-            bot.reply_to(message, "اول مشخص کن می‌خواهی این فایل را برای چه کسی بفرستی.")
+        bot.reply_to(
+            message,
+            "⚠️ هنوز گیرنده‌ای انتخاب نشده است!\nاگر از طریق لینک ناشناس وارد شدید، دکمه START پایین صفحه را بزنید (یا دوباره روی لینک بزنید) و سپس پیام خود را بفرستید.",
+            reply_markup=main_menu()
+        )
 
 # روشن کردن وب‌سرور برای بیدار ماندن در Render
 keep_alive()
+
+# پاکسازی اتصال قبلی برای جلوگیری از تداخل دو نسخه هنگام آپدیت
+try:
+    bot.remove_webhook()
+    time.sleep(1)
+except Exception:
+    pass
+
 # روشن کردن ربات تلگرام
-bot.infinity_polling()
+bot.infinity_polling(skip_pending=False)
