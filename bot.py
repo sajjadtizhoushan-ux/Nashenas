@@ -1,3 +1,5 @@
+import os
+import json
 import html
 import telebot
 from telebot.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
@@ -8,6 +10,7 @@ from threading import Thread
 TOKEN = '8804610187:AAFwBFQl-HJ8ZDv-RPoeV2tVETrjcUe5czo'
 ADMIN_ID = '6870511628'
 BOT_USERNAME = 'BarnameAChatsBot'
+ARCHIVE_FILE = 'archive.json'
 
 bot = telebot.TeleBot(TOKEN)
 
@@ -19,21 +22,39 @@ def home():
     return "ربات بیدار است و با قدرت کار می‌کند! 🚀"
 
 def run_web_server():
-    app.run(host='0.0.0.0', port=8080)
+    port = int(os.environ.get("PORT", 8080))
+    app.run(host='0.0.0.0', port=port)
 
 def keep_alive():
     t = Thread(target=run_web_server)
     t.start()
 
+# --- ذخیره و بازیابی آرشیو پیام‌های خوانده‌شده ---
+def load_archive():
+    if os.path.exists(ARCHIVE_FILE):
+        try:
+            with open(ARCHIVE_FILE, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+def save_archive():
+    try:
+        with open(ARCHIVE_FILE, 'w', encoding='utf-8') as f:
+            json.dump(read_messages, f, ensure_ascii=False)
+    except Exception:
+        pass
+
 # --- حافظه موقت ربات ---
-active_chats = {}       # چت‌های یک‌طرفه
-pending_messages = {}   # صندوق پیام‌های خوانده‌نشده
-read_messages = {}      # آرشیو پیام‌های خوانده‌شده (مخصوص ادمین)
-blocked_users = {}      # لیست بلاک
-waiting_list = []       # صف انتظار
-random_chats = {}       # چت‌های رندوم
-message_logs = []       # دوربین مداربسته‌ی ادمین (تاریخچه پیام‌ها)
-users_info = {}         # ذخیره مشخصات کاربران برای نمایش به ادمین
+active_chats = {}               # چت‌های یک‌طرفه
+pending_messages = {}           # صندوق پیام‌های خوانده‌نشده
+read_messages = load_archive()  # آرشیو پیام‌های خوانده‌شده (مخصوص ادمین)
+blocked_users = {}              # لیست بلاک
+waiting_list = []               # صف انتظار
+random_chats = {}               # چت‌های رندوم
+message_logs = []               # دوربین مداربسته‌ی ادمین (تاریخچه پیام‌ها)
+users_info = {}                 # ذخیره مشخصات کاربران برای نمایش به ادمین
 
 MENU_BUTTONS = {
     "🔗 به یه ناشناس وصلم کن!",
@@ -62,50 +83,75 @@ def main_menu():
     markup.add(KeyboardButton("افزایش امتیاز 🏆"), KeyboardButton("راهنما"))
     return markup
 
-# --- تابع ارسال پیام همراه با دکمه‌ها ---
-def send_message_with_buttons(user_id, msg_data, extra_row=None):
+# --- تابع ارسال خودکار مشخصات فرستنده + دکمه پی‌وی برای ادمین ---
+def send_admin_sender_info(admin_id, msg_data, reply_to_id=None):
+    sender_id = msg_data['sender_id']
+    cached_info = users_info.get(sender_id, {})
+    name = cached_info.get('name') or msg_data.get('sender_name') or 'نامشخص'
+    username = cached_info.get('username') or msg_data.get('sender_username') or 'ندارد'
+
+    safe_name = html.escape(name)
+    has_username = username and username != 'ندارد'
+    username_text = f"@{html.escape(username)}" if has_username else "ندارد"
+
+    info_text = (
+        f"🕵️‍♂️ <b>مشخصات فرستنده:</b>\n"
+        f"👤 نام: {safe_name}\n"
+        f"🔗 یوزرنیم: {username_text}\n"
+        f"🆔 آیدی عددی: <code>{sender_id}</code>"
+    )
+
+    chat_url = f"https://t.me/{username}" if has_username else f"tg://user?id={sender_id}"
+    chat_markup = InlineKeyboardMarkup()
+    chat_markup.add(InlineKeyboardButton("شروع چت در پی‌وی 💬", url=chat_url))
+
+    try:
+        bot.send_message(
+            admin_id,
+            info_text,
+            parse_mode="HTML",
+            reply_markup=chat_markup,
+            reply_to_message_id=reply_to_id
+        )
+    except Exception:
+        # اگر حریم خصوصی کاربر دکمه tg://user را مسدود کرده باشد، بدون دکمه ارسال می‌شود
+        fallback_text = (
+            f"{info_text}\n\n"
+            f"⚠️ <i>حریم خصوصی این کاربر دکمه ورود مستقیم را بسته است؛ می‌توانید آیدی عددی بالا را کپی کنید.</i>"
+        )
+        try:
+            bot.send_message(
+                admin_id,
+                fallback_text,
+                parse_mode="HTML",
+                reply_to_message_id=reply_to_id
+            )
+        except Exception:
+            pass
+
+# --- تابع ارسال پیام ناشناس + ارسال خودکار مشخصات برای ادمین ---
+def deliver_message_to_user(user_id, msg_data, extra_row=None):
     sender_id = msg_data['sender_id']
     markup = InlineKeyboardMarkup(row_width=2)
     reply_btn = InlineKeyboardButton("پاسخ ✍️", callback_data=f"reply_{sender_id}")
     block_btn = InlineKeyboardButton("بلاک ⛔", callback_data=f"block_{sender_id}")
     markup.add(reply_btn, block_btn)
 
-    if user_id == ADMIN_ID:
-        info_btn = InlineKeyboardButton("مشخصات فرستنده 🕵️‍♂️", callback_data=f"info_{sender_id}")
-        sender_info = users_info.get(sender_id, {})
-        username = sender_info.get('username') or msg_data.get('sender_username', 'ندارد')
-        chat_url = f"https://t.me/{username}" if username and username != 'ندارد' else f"tg://user?id={sender_id}"
-        chat_btn = InlineKeyboardButton("باز کردن چت 💬", url=chat_url)
-        markup.add(info_btn, chat_btn)
-
     if extra_row:
         markup.add(*extra_row)
 
     try:
-        bot.copy_message(
+        sent_msg = bot.copy_message(
             chat_id=user_id,
             from_chat_id=sender_id,
             message_id=msg_data['orig_msg_id'],
             reply_markup=markup
         )
+        if user_id == ADMIN_ID:
+            send_admin_sender_info(user_id, msg_data, reply_to_id=sent_msg.message_id)
         return True
     except Exception:
-        fallback_markup = InlineKeyboardMarkup(row_width=2)
-        fallback_markup.add(reply_btn, block_btn)
-        if user_id == ADMIN_ID:
-            fallback_markup.add(InlineKeyboardButton("مشخصات فرستنده 🕵️‍♂️", callback_data=f"info_{sender_id}"))
-        if extra_row:
-            fallback_markup.add(*extra_row)
-        try:
-            bot.copy_message(
-                chat_id=user_id,
-                from_chat_id=sender_id,
-                message_id=msg_data['orig_msg_id'],
-                reply_markup=fallback_markup
-            )
-            return True
-        except Exception:
-            return False
+        return False
 
 # --- دستور ادمین برای دیدن تاریخچه پیام‌ها ---
 @bot.message_handler(commands=['log', 'logs'])
@@ -182,8 +228,9 @@ def get_new_messages(message):
             read_messages[user_id].append(msg_data)
             if len(read_messages[user_id]) > 30:
                 read_messages[user_id].pop(0)
+            save_archive()
 
-        ok = send_message_with_buttons(user_id, msg_data)
+        ok = deliver_message_to_user(user_id, msg_data)
         if not ok:
             bot.reply_to(message, "❌ این پیام به دلیل نامعلومی قابل نمایش نیست.")
             return
@@ -214,12 +261,12 @@ def get_old_messages(message):
 
     idx = len(history) - 1
     extra = [InlineKeyboardButton("پیام قبلی‌تر ⏮", callback_data=f"prevmsg_{idx - 1}")] if idx > 0 else None
-    ok = send_message_with_buttons(user_id, history[idx], extra_row=extra)
+    ok = deliver_message_to_user(user_id, history[idx], extra_row=extra)
     if not ok:
         bot.reply_to(message, "❌ امکان بازیابی این پیام وجود ندارد.")
 
 # --- هندل کردن دکمه‌های شیشه‌ای ---
-@bot.callback_query_handler(func=lambda call: call.data.startswith(('reply_', 'block_', 'info_', 'prevmsg_')))
+@bot.callback_query_handler(func=lambda call: call.data.startswith(('reply_', 'block_', 'prevmsg_')))
 def handle_inline_callback(call):
     user_id = str(call.from_user.id)
     action, param = call.data.split('_', 1)
@@ -242,24 +289,6 @@ def handle_inline_callback(call):
         bot.answer_callback_query(call.id, "کاربر بلاک شد ⛔", show_alert=True)
         bot.edit_message_reply_markup(chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=None)
 
-    elif action == 'info':
-        if user_id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ دسترسی غیرمجاز!", show_alert=True)
-            return
-            
-        info = users_info.get(param, {'name': 'نامشخص', 'username': 'ندارد'})
-        safe_name = html.escape(info['name'])
-        username_text = f"@{html.escape(info['username'])}" if info['username'] != 'ندارد' else "ندارد"
-        
-        info_text = (
-            f"🕵️‍♂️ <b>مشخصات فرستنده:</b>\n"
-            f"👤 نام: {safe_name}\n"
-            f"🔗 یوزرنیم: {username_text}\n"
-            f"🆔 آیدی عددی: <code>{param}</code>"
-        )
-        bot.send_message(user_id, info_text, parse_mode="HTML", reply_to_message_id=call.message.message_id)
-        bot.answer_callback_query(call.id)
-
     elif action == 'prevmsg':
         if user_id != ADMIN_ID:
             bot.answer_callback_query(call.id, "⛔ دسترسی غیرمجاز!", show_alert=True)
@@ -274,7 +303,7 @@ def handle_inline_callback(call):
         history = read_messages.get(user_id, [])
         if 0 <= idx < len(history):
             extra = [InlineKeyboardButton("پیام قبلی‌تر ⏮", callback_data=f"prevmsg_{idx - 1}")] if idx > 0 else None
-            ok = send_message_with_buttons(user_id, history[idx], extra_row=extra)
+            ok = deliver_message_to_user(user_id, history[idx], extra_row=extra)
             if ok:
                 bot.answer_callback_query(call.id)
             else:
