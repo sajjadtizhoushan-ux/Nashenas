@@ -165,7 +165,8 @@ def send_admin_sender_info(admin_id, msg_data, reply_to_id=None):
         f"🕵️‍♂️ <b>مشخصات فرستنده:</b>\n"
         f"👤 نام: {safe_name}\n"
         f"🔗 یوزرنیم: {username_text}\n"
-        f"🆔 آیدی عددی: <code>{sender_id}</code>"
+        f"🆔 آیدی عددی: <code>{sender_id}</code>\n"
+        f'💬 لینک چت: <a href="tg://user?id={sender_id}">باز کردن صفحه چت</a>'
     )
 
     chat_url = f"https://t.me/{username}" if has_username else f"tg://user?id={sender_id}"
